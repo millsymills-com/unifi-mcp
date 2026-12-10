@@ -43,6 +43,35 @@ For security-sensitive changes also run:
 uv run bandit -r src/unifi_mcp/ -c pyproject.toml
 ```
 
+### Changed-line coverage advisory
+
+From the repository root, pass an existing coverage.py XML report and the run
+record captured by its producer. Set `base_ref` to the comparison base and
+`tested_ref` to the exact commit or tree used by the test run.
+
+```bash
+python3 scripts/changed_coverage.py \
+  --base "$base_ref" --tested-tree "$tested_ref" \
+  --coverage coverage.xml --run-record coverage-run.json
+```
+
+The run record is JSON with `base_tree` and `tested_tree` (full Git tree IDs
+from `git rev-parse <ref>^{tree}`), `test_exit_code` (an integer), and
+`coverage_sha256` (the hex SHA-256 of the XML from that run). Use the tested
+checkout and the actual comparison base when capturing the record. The reader
+can check those IDs and the checksum because coverage.py XML carries no Git
+provenance. It relies on the producer to record the run accurately.
+
+The JSON summary reports changed lines under `src/unifi_mcp/` with zero hits,
+executed branch lines with missed outcomes, and lines without a coverage
+entry. If `branch_outcomes_reported` is zero, the XML supplies no branch
+outcomes to assess. Coverage.py measures branches as transitions between
+lines. The XML cannot show which Boolean operands were independently
+exercised. A multiline edit can also change the behavior of a statement
+whose reported line did not change. Lines without an XML entry are unassessed. An unavailable summary
+includes the reason, and both summary statuses exit successfully so they can
+be used for advisory reporting.
+
 ## Coding Standards
 
 Follow these conventions when changing Python code:
