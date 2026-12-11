@@ -16,6 +16,8 @@ Issue #251 (§2c, deterministic branch of #97). The chaos branch
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from typing import TYPE_CHECKING
 
@@ -24,7 +26,7 @@ import pytest
 import respx
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 from unifi_mcp.clients.base import BaseUniFiClient
 from unifi_mcp.errors import UniFiConnectionError, UniFiRateLimitError, UniFiTimeoutError
@@ -61,10 +63,7 @@ def record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 @pytest.fixture
 async def client_max_retries_3() -> AsyncIterator[_ConcreteClient]:
-    """A client with ``max_retries=3`` so the tenacity exp-backoff sequence
-    exposes two retry sleeps (attempts 1+2 fail, attempt 3 is the last) —
-    enough to verify the ``1 -> 2`` step without hitting the ``max=10`` clamp.
-    """
+    """A client with up to three additional attempts for GET failures."""
     client = _ConcreteClient(
         base_url=BASE_URL,
         api_key="test-api-key",
@@ -80,11 +79,7 @@ async def client_max_retries_3() -> AsyncIterator[_ConcreteClient]:
 
 @pytest.fixture
 async def client_max_retries_5() -> AsyncIterator[_ConcreteClient]:
-    """A client with ``max_retries=5`` (4 retry sleeps) to verify the
-    ``wait_exponential(max=10)`` ceiling: the sequence would otherwise be
-    ``1, 2, 4, 8, 16``; clamping makes attempt 5's wait ``10`` (we only see
-    four sleeps because there's no sleep *after* the final attempt).
-    """
+    """A client with enough retries to exercise the exponential backoff."""
     client = _ConcreteClient(
         base_url=BASE_URL,
         api_key="test-api-key",
@@ -100,7 +95,7 @@ async def client_max_retries_5() -> AsyncIterator[_ConcreteClient]:
 
 class TestConnectErrorRetryCount:
     """The tenacity decorator retries on every ``ConnectError`` until either
-    the request succeeds or ``stop_after_attempt(max_retries)`` is reached.
+    the request succeeds or the retry count or time budget runs out.
     """
 
     @respx.mock
@@ -128,16 +123,12 @@ class TestConnectErrorRetryCount:
         client_max_retries_3: _ConcreteClient,
         record_sleeps: list[float],
     ) -> None:
-        """All attempts fail with ``ConnectError`` -> mapped ``UniFiConnectionError``,
-        with exactly ``max_retries`` total attempts and ``max_retries - 1`` retry
-        sleeps.
-        """
+        """All attempts fail with ``ConnectError`` and surface a ``UniFiConnectionError``."""
         route = respx.get(f"{BASE_URL}/test").mock(side_effect=httpx.ConnectError("refused"))
         with pytest.raises(UniFiConnectionError, match="refused"):
             await client_max_retries_3.get("test")
-        assert route.call_count == 3
-        # Two sleeps: between attempts 1->2 and 2->3. No sleep after the last failure.
-        assert len(record_sleeps) == 2
+        assert route.call_count == 4
+        assert record_sleeps == [1, 2, 4]
 
 
 class TestTimeoutExceptionPolicyByVerb:
@@ -261,24 +252,6 @@ class TestRetryAfterHonoring:
         assert record_sleeps == [7]
 
     @respx.mock
-    async def test_missing_retry_after_falls_back_to_one_second(
-        self,
-        client_max_retries_3: _ConcreteClient,
-        record_sleeps: list[float],
-    ) -> None:
-        """Header absent -> fixed 1s sleep (NOT exp-backoff). Pins down the
-        current policy: the 429 loop has its own dwell, separate from
-        ``wait_exponential``.
-        """
-        route = respx.get(f"{BASE_URL}/test")
-        route.side_effect = [
-            httpx.Response(429, text="rate limited"),
-            httpx.Response(200, json={"ok": True}),
-        ]
-        assert await client_max_retries_3.get("test") == {"ok": True}
-        assert record_sleeps == [1]
-
-    @respx.mock
     async def test_repeated_429_uses_header_each_time(
         self,
         client_max_retries_3: _ConcreteClient,
@@ -378,3 +351,127 @@ class TestRateLimitBudgetExhaustion:
         # max_retries=3 -> initial + 3 retries == 4 attempts, 3 sleeps.
         assert route.call_count == 1 + 3
         assert record_sleeps == [1, 1, 1]
+
+
+@pytest.fixture(params=["buffered", "streamed"])
+def send_get(request: pytest.FixtureRequest) -> Callable[..., Awaitable[object]]:
+    """Expose both GET paths with the test response decoded as JSON."""
+
+    async def send(client: _ConcreteClient, *, timeout: float = 5.0) -> object:
+        if request.param == "streamed":
+            return json.loads(await client.get_raw("test", max_bytes=1024, timeout=timeout))
+        return await client.get("test", timeout=timeout)
+
+    return send
+
+
+@pytest.fixture
+async def advance_retry_clock(monkeypatch: pytest.MonkeyPatch, record_sleeps: list[float]) -> Callable[[float], None]:
+    """Advance the event-loop clock for retries without waiting."""
+    now = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    async def sleep(seconds: float) -> None:
+        record_sleeps.append(seconds)
+        advance(seconds)
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return advance
+
+
+@pytest.mark.parametrize(
+    ("failure", "error", "delay"),
+    [
+        (httpx.ConnectError("refused"), UniFiConnectionError, 1),
+        (httpx.ReadTimeout("slow"), UniFiTimeoutError, 1),
+        (httpx.Response(429, headers={"Retry-After": "0"}), UniFiRateLimitError, 0),
+    ],
+)
+@pytest.mark.parametrize("max_retries", [0, 1])
+@respx.mock
+async def test_get_retry_count(send_get, record_sleeps, failure, error, delay, max_retries) -> None:
+    route = respx.get(f"{BASE_URL}/test").mock(side_effect=[failure, failure, httpx.Response(200)])
+    client = _ConcreteClient(base_url=BASE_URL, api_key="k", timeout=5, max_retries=max_retries)
+    try:
+        with pytest.raises(error):
+            await send_get(client)
+    finally:
+        await client.close()
+
+    assert route.call_count == 1 + max_retries
+    assert record_sleeps == [delay] * max_retries
+
+
+@respx.mock
+async def test_rate_limit_starts_a_new_transient_retry_sequence(send_get, record_sleeps) -> None:
+    route = respx.get(f"{BASE_URL}/test")
+    route.side_effect = [
+        httpx.ConnectError("refused"),
+        httpx.Response(429, headers={"Retry-After": "0"}),
+        httpx.ReadTimeout("slow"),
+        httpx.Response(200, json={"ok": True}),
+    ]
+
+    client = _ConcreteClient(base_url=BASE_URL, api_key="k", timeout=5, max_retries=1)
+    try:
+        assert await send_get(client) == {"ok": True}
+    finally:
+        await client.close()
+
+    assert route.call_count == 4
+    assert record_sleeps == [1, 0, 1]
+
+
+@pytest.mark.parametrize("header", ["0", "Sun, 06 Nov 1994 08:49:37 GMT"])
+@respx.mock
+async def test_zero_delay_fits_remaining_budget(
+    send_get, client_max_retries_3, advance_retry_clock, record_sleeps, header
+) -> None:
+    route = respx.get(f"{BASE_URL}/test")
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        if route.called:
+            return httpx.Response(200, json={"ok": True})
+        advance_retry_clock(4.5)
+        return httpx.Response(429, headers={"Retry-After": header})
+
+    route.side_effect = respond
+
+    assert await send_get(client_max_retries_3, timeout=1.0) == {"ok": True}
+    assert route.call_count == 2
+    assert record_sleeps == [0]
+
+
+@pytest.mark.parametrize("header", [None, "invalid", "-3"])
+@respx.mock
+async def test_missing_or_invalid_retry_after_uses_fallback(
+    send_get, client_max_retries_3, record_sleeps, header
+) -> None:
+    headers = {} if header is None else {"Retry-After": header}
+    route = respx.get(f"{BASE_URL}/test")
+    route.side_effect = [httpx.Response(429, headers=headers), httpx.Response(200, json={"ok": True})]
+
+    assert await send_get(client_max_retries_3) == {"ok": True}
+    assert route.call_count == 2
+    assert record_sleeps == [1]
+
+
+@pytest.mark.usefixtures("advance_retry_clock")
+@respx.mock
+async def test_transient_retry_uses_budget_remaining_after_429(send_get, client_max_retries_3, record_sleeps) -> None:
+    route = respx.get(f"{BASE_URL}/test")
+    route.side_effect = [
+        httpx.Response(429, headers={"Retry-After": "2"}),
+        httpx.ConnectError("refused"),
+        httpx.Response(200, json={"ok": True}),
+    ]
+
+    with pytest.raises(UniFiConnectionError, match="refused"):
+        await send_get(client_max_retries_3, timeout=0.5)
+
+    assert route.call_count == 2
+    assert record_sleeps == [2]

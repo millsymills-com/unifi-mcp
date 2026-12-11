@@ -42,7 +42,7 @@ from unifi_mcp.errors import UniFiConnectionError, UniFiTimeoutError
 BASE_LOGGER = "unifi_mcp.clients.base"
 _DEFAULT_TARGET = "192.0.2.1:443"
 _MAX_RETRIES = 3
-_TIMEOUT_SECONDS = 2
+_TIMEOUT_SECONDS = 10
 
 pytestmark = pytest.mark.integration
 
@@ -90,8 +90,8 @@ class TestRetryUnderRealFault:
             await client.close()
 
         retries = _retry_warnings(caplog.records)
-        assert len(retries) == _MAX_RETRIES - 1, (
-            f"expected {_MAX_RETRIES - 1} retry sleeps before exhaustion, saw {len(retries)}: "
+        assert len(retries) == _MAX_RETRIES, (
+            f"expected {_MAX_RETRIES} retry sleeps before exhaustion, saw {len(retries)}: "
             f"{[r.getMessage() for r in retries]}"
         )
 

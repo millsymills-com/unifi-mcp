@@ -881,13 +881,13 @@ class TestRateLimitRetry:
         assert client._parse_retry_after("") is None
         assert client._parse_retry_after("not-a-number") is None
         assert client._parse_retry_after("  5  ") == 5
-        assert client._parse_retry_after("-3") == 0  # clamped non-negative
+        assert client._parse_retry_after("-3") is None
 
     def test_parse_retry_after_http_date_future(self, client, monkeypatch):
         """The RFC-7231 HTTP-date form yields seconds-until that date."""
         import datetime as _dt
 
-        fixed_now = _dt.datetime(2026, 10, 21, 7, 28, 0, tzinfo=_dt.UTC)
+        fixed_now = _dt.datetime(2026, 10, 21, 7, 28, 0, 500_000, tzinfo=_dt.UTC)
 
         class _FixedDateTime(_dt.datetime):
             @classmethod
@@ -895,8 +895,8 @@ class TestRateLimitRetry:
                 return fixed_now if tz is None else fixed_now.astimezone(tz)
 
         monkeypatch.setattr("unifi_mcp.clients.base.datetime", _FixedDateTime)
-        # 90 seconds after the fixed "now".
         assert client._parse_retry_after("Wed, 21 Oct 2026 07:29:30 GMT") == 90
+        assert client._parse_retry_after("Wed, 21 Oct 2026 07:28:01 GMT") == 1
 
     def test_parse_retry_after_http_date_past_clamped_to_zero(self, client, monkeypatch):
         """A date already in the past clamps to 0 rather than going negative."""
