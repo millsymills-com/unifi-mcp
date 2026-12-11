@@ -59,12 +59,7 @@ class ServerContext:
 
 
 async def _safe_close(name: str, client: Any) -> None:
-    """Close a client, swallowing and logging any exception.
-
-    Used in failure/cleanup paths where a close() that raises must not
-    mask the original failure (in _register_client) or abort the rest of
-    the shutdown close-loop (in the lifespan's finally block).
-    """
+    """Log close failures so cleanup can continue."""
     try:
         await client.close()
     except Exception:
@@ -82,23 +77,26 @@ async def _register_client(context: ServerContext, name: str, client: Any) -> Ba
     "validate_connection failed" doesn't distinguish auth failures from
     host unreachability from path mismatches.
     """
+    registered = False
     try:
-        valid = await client.validate_connection()
-    except (UniFiError, httpx.HTTPError) as exc:
-        logger.exception("Failed to connect to %s API — skipping", name)
-        await _safe_close(name, client)
-        return exc
-    if valid:
-        context.clients[name] = client  # type: ignore[literal-required]  # ty: ignore[invalid-key]
-        logger.info("%s API client initialized", name)
-        return None
-    logger.warning("%s API validation returned False — skipping", name)
-    await _safe_close(name, client)
-    # validate_connection swallows the exception internally and returns
-    # False; recover it from the client's _last_validation_error attr
-    # (set by BaseUniFiClient subclasses on failure).
-    stashed: BaseException | None = getattr(client, "_last_validation_error", None)
-    return stashed
+        try:
+            valid = await client.validate_connection()
+        except (UniFiError, httpx.HTTPError) as exc:
+            logger.exception("Failed to connect to %s API — skipping", name)
+            return exc
+
+        if valid:
+            context.clients[name] = client  # type: ignore[literal-required]  # ty: ignore[invalid-key]
+            registered = True
+            logger.info("%s API client initialized", name)
+            return None
+
+        logger.warning("%s API validation returned False — skipping", name)
+        stashed: BaseException | None = getattr(client, "_last_validation_error", None)
+        return stashed
+    finally:
+        if not registered:
+            await _safe_close(name, client)
 
 
 @lifespan  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
@@ -122,19 +120,8 @@ async def _hide_unavailable_backend(server: FastMCP, api_name: str, context: Ser
         server.disable(tags={api_name})
 
 
-@asynccontextmanager
-async def _configured_lifespan(server: FastMCP, config: UniFiConfig) -> AsyncGenerator[ServerContext]:
-    """Initialize clients for configured APIs, validate, and yield context.
-
-    Tools are registered up front in ``create_server`` based on which API keys
-    are configured. This function runs on startup and additionally **disables
-    the tag** of any API whose ``validate_connection()`` fails, so the served
-    tool list reflects what is actually reachable instead of what is merely
-    configured. Without this step, a configured-but-unreachable backend leaves
-    its tools registered and every invocation raises ``KeyError`` inside the
-    handler (see #87).
-    """
-    context = ServerContext(config=config)
+async def _initialize_clients(context: ServerContext) -> dict[str, BaseException | None]:
+    config = context.config
 
     # Lazily import clients to avoid circular deps
     from unifi_mcp.clients.network import NetworkClient
@@ -205,6 +192,13 @@ async def _configured_lifespan(server: FastMCP, config: UniFiConfig) -> AsyncGen
             ),
         )
 
+    return failures
+
+
+async def _disable_unavailable_backends(
+    server: FastMCP, context: ServerContext, failures: dict[str, BaseException | None]
+) -> None:
+    config = context.config
     # For each configured-but-unreachable API, hide its tools so the agent
     # doesn't see tools that will raise KeyError at call time. Only disable
     # when the API was configured (had a key) — if it was never configured,
@@ -239,16 +233,19 @@ async def _configured_lifespan(server: FastMCP, config: UniFiConfig) -> AsyncGen
     if not context.clients:
         logger.warning("No API clients initialized — server will have no tools")
 
+
+@asynccontextmanager
+async def _configured_lifespan(server: FastMCP, config: UniFiConfig) -> AsyncGenerator[ServerContext]:
+    """Own configured API clients from startup through shutdown."""
+    context = ServerContext(config=config)
     try:
+        failures = await _initialize_clients(context)
+        await _disable_unavailable_backends(server, context, failures)
         yield context
     finally:
-        # Close each client independently — one client's close() failure
-        # must never prevent the others from being closed. ``_safe_close``
-        # swallows and logs each failure so the loop runs to completion and
-        # no remaining client leaks its socket.
         clients_to_close: list[tuple[str, BaseUniFiClient]] = list(context.clients.items())  # type: ignore[arg-type]  # ty: ignore[invalid-assignment]
-        for name, c in clients_to_close:
-            await _safe_close(name, c)
+        for name, client in clients_to_close:
+            await _safe_close(name, client)
 
 
 def create_server(config: UniFiConfig | None = None) -> FastMCP:

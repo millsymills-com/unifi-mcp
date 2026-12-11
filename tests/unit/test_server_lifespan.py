@@ -7,6 +7,7 @@ the FastMCP Lifespan wrapper) and patches the lazy-imported client classes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import aclosing
 from typing import Any
@@ -103,6 +104,63 @@ def _make_validating_client(valid: bool = True) -> AsyncMock:
 
 
 class TestServerLifespan:
+    async def test_constructor_failure_closes_earlier_clients(self):
+        network = _make_validating_client()
+        network.close.side_effect = OSError("close failed")
+        integration = _make_validating_client()
+        startup_error = RuntimeError("Protect setup failed")
+        server = create_server(_as_config())
+
+        with (
+            patch("unifi_mcp.clients.network.NetworkClient", return_value=network),
+            patch(
+                "unifi_mcp.clients.network_integration.NetworkIntegrationClient",
+                return_value=integration,
+            ),
+            patch("unifi_mcp.clients.protect.ProtectClient", side_effect=startup_error),
+            pytest.raises(RuntimeError, match="Protect setup failed") as failure,
+        ):
+            async with server._lifespan_manager():
+                pytest.fail("Startup yielded a context")
+
+        assert failure.value is startup_error
+        network.close.assert_awaited_once()
+        integration.close.assert_awaited_once()
+
+    async def test_startup_cancellation_closes_in_flight_and_earlier_clients(self):
+        network = _make_validating_client()
+        integration = _make_validating_client()
+        validation_started = asyncio.Event()
+
+        async def block_validation():
+            validation_started.set()
+            await asyncio.Future()
+
+        integration.validate_connection.side_effect = block_validation
+        server = create_server(_as_config())
+
+        async def start():
+            async with server._lifespan_manager():
+                pytest.fail("Startup yielded a context")
+
+        with (
+            patch("unifi_mcp.clients.network.NetworkClient", return_value=network),
+            patch(
+                "unifi_mcp.clients.network_integration.NetworkIntegrationClient",
+                return_value=integration,
+            ),
+        ):
+            startup = asyncio.create_task(start())
+            try:
+                await asyncio.wait_for(validation_started.wait(), timeout=1)
+            finally:
+                startup.cancel("startup interrupted")
+                with pytest.raises(asyncio.CancelledError, match="startup interrupted"):
+                    await startup
+
+        network.close.assert_awaited_once()
+        integration.close.assert_awaited_once()
+
     async def test_yields_context_with_all_four_clients(self, monkeypatch):
         _setup_env_for_lifespan(monkeypatch, integration=True)
 
