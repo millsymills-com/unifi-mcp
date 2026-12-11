@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from unifi_mcp.clients.site_manager import SiteManagerClient
 
 import httpx
+from anyio import CancelScope
 from fastmcp import FastMCP
 from fastmcp.server.lifespan import lifespan
 
@@ -61,7 +62,8 @@ class ServerContext:
 async def _safe_close(name: str, client: Any) -> None:
     """Log close failures so cleanup can continue."""
     try:
-        await client.close()
+        with CancelScope(shield=True):
+            await client.close()
     except Exception:
         logger.exception("Error closing %s client during cleanup", name)
     else:
