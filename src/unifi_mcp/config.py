@@ -324,7 +324,7 @@ class UniFiConfig(BaseSettings):
     @property
     def network_base_url(self) -> str:
         """Base URL for Network API."""
-        return f"https://{self.unifi_network_host}:{self.unifi_network_port}"
+        return _https_base_url(self.unifi_network_host, self.unifi_network_port)
 
     @property
     def network_integration_base_url(self) -> str:
@@ -339,7 +339,15 @@ class UniFiConfig(BaseSettings):
     def protect_base_url(self) -> str:
         """Base URL for Protect API."""
         host = self.unifi_protect_host or self.unifi_network_host
-        return f"https://{host}:{self.unifi_protect_port}"
+        return _https_base_url(host, self.unifi_protect_port)
+
+
+def _https_base_url(host: str, port: int) -> str:
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return f"https://{host}:{port}"
+    return f"https://[{host}]:{port}"
 
 
 @functools.lru_cache(maxsize=1)
