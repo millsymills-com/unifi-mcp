@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -197,6 +198,35 @@ class TestDefaults:
 
 
 class TestBaseURLs:
+    @pytest.mark.parametrize(
+        ("network_host", "protect_host", "network_authority", "protect_authority"),
+        [
+            ("::1", None, "[::1]", "[::1]"),
+            ("192.0.2.1", "fd00::2", "192.0.2.1", "[fd00::2]"),
+            ("192.0.2.1", "protect.example.test", "192.0.2.1", "protect.example.test"),
+            ("network.example.test", "192.0.2.2", "network.example.test", "192.0.2.2"),
+        ],
+    )
+    def test_service_authorities(self, network_host, protect_host, network_authority, protect_authority):
+        config = UniFiConfig(
+            _env_file=None,
+            unifi_network_host=network_host,
+            unifi_network_port=8443,
+            unifi_network_verify_ssl=True,
+            unifi_protect_host=protect_host,
+            unifi_protect_port=7443,
+            unifi_protect_verify_ssl=True,
+        )
+
+        for base_url, authority, port in (
+            (config.network_base_url, network_authority, 8443),
+            (config.network_integration_base_url, network_authority, 8443),
+            (config.protect_base_url, protect_authority, 7443),
+        ):
+            url = httpx.URL(base_url)
+            assert str(url) == f"https://{authority}:{port}"
+            assert url.port == port
+
     def test_network_base_url(self):
         config = UniFiConfig(_env_file=None, unifi_network_host="10.0.0.1", unifi_network_port=8443)
         assert config.network_base_url == "https://10.0.0.1:8443"
