@@ -7,11 +7,13 @@ the FastMCP Lifespan wrapper) and patches the lazy-imported client classes.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import aclosing
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import anyio
 import httpx
 import pytest
 
@@ -103,6 +105,63 @@ def _make_validating_client(valid: bool = True) -> AsyncMock:
 
 
 class TestServerLifespan:
+    async def test_constructor_failure_closes_earlier_clients(self):
+        network = _make_validating_client()
+        network.close.side_effect = OSError("close failed")
+        integration = _make_validating_client()
+        startup_error = RuntimeError("Protect setup failed")
+        server = create_server(_as_config())
+
+        with (
+            patch("unifi_mcp.clients.network.NetworkClient", return_value=network),
+            patch(
+                "unifi_mcp.clients.network_integration.NetworkIntegrationClient",
+                return_value=integration,
+            ),
+            patch("unifi_mcp.clients.protect.ProtectClient", side_effect=startup_error),
+            pytest.raises(RuntimeError, match="Protect setup failed") as failure,
+        ):
+            async with server._lifespan_manager():
+                pytest.fail("Startup yielded a context")
+
+        assert failure.value is startup_error
+        network.close.assert_awaited_once()
+        integration.close.assert_awaited_once()
+
+    async def test_startup_cancellation_closes_in_flight_and_earlier_clients(self):
+        network = _make_validating_client()
+        integration = _make_validating_client()
+        validation_started = asyncio.Event()
+
+        async def block_validation():
+            validation_started.set()
+            await asyncio.Future()
+
+        integration.validate_connection.side_effect = block_validation
+        server = create_server(_as_config())
+
+        async def start():
+            async with server._lifespan_manager():
+                pytest.fail("Startup yielded a context")
+
+        with (
+            patch("unifi_mcp.clients.network.NetworkClient", return_value=network),
+            patch(
+                "unifi_mcp.clients.network_integration.NetworkIntegrationClient",
+                return_value=integration,
+            ),
+        ):
+            startup = asyncio.create_task(start())
+            try:
+                await asyncio.wait_for(validation_started.wait(), timeout=1)
+            finally:
+                startup.cancel("startup interrupted")
+                with pytest.raises(asyncio.CancelledError, match="startup interrupted"):
+                    await startup
+
+        network.close.assert_awaited_once()
+        integration.close.assert_awaited_once()
+
     async def test_yields_context_with_all_four_clients(self, monkeypatch):
         _setup_env_for_lifespan(monkeypatch, integration=True)
 
@@ -132,6 +191,41 @@ class TestServerLifespan:
         net_client.close.assert_awaited_once()
         prot_client.close.assert_awaited_once()
         sm_client.close.assert_awaited_once()
+
+    async def test_cancel_scope_startup_completes_cleanup(self):
+        network = _make_validating_client()
+        integration = _make_validating_client()
+        closed = []
+        server = create_server(_as_config())
+
+        async def close_network():
+            await anyio.sleep(0)
+            closed.append("network")
+
+        async def close_integration():
+            await anyio.sleep(0)
+            closed.append("network_integration")
+
+        async def cancel_during_validation():
+            startup_scope.cancel()
+            await anyio.sleep(0)
+
+        network.close.side_effect = close_network
+        integration.close.side_effect = close_integration
+        integration.validate_connection.side_effect = cancel_during_validation
+        with (
+            patch("unifi_mcp.clients.network.NetworkClient", return_value=network),
+            patch(
+                "unifi_mcp.clients.network_integration.NetworkIntegrationClient",
+                return_value=integration,
+            ),
+            anyio.CancelScope() as startup_scope,
+        ):
+            async with server._lifespan_manager():
+                pytest.fail("Startup yielded a context")
+
+        assert startup_scope.cancelled_caught
+        assert closed == ["network_integration", "network"]
 
     async def test_skips_disabled_apis(self, monkeypatch, tmp_path):
         monkeypatch.chdir(tmp_path)  # isolate from any .env leaking the "absent" keys
