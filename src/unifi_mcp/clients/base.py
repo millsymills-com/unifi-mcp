@@ -9,6 +9,7 @@ import urllib.parse
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from math import ceil
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -178,9 +179,9 @@ class BaseUniFiClient(ABC):
         Handles both RFC-7231 forms: the integer-seconds form
         (``Retry-After: 30``) and the HTTP-date form
         (``Retry-After: Wed, 21 Oct 2026 07:28:00 GMT``), the latter computed
-        as seconds until that instant relative to the current UTC time. A date
-        already in the past clamps to 0. Values that match neither form return
-        None so the caller can apply its own fallback.
+        as seconds until that instant relative to the current UTC time. Round
+        up to avoid retrying before a future date. A date already in the past
+        clamps to 0. Values that match neither form return None.
         """
         if header_value is None:
             return None
@@ -199,7 +200,7 @@ class BaseUniFiClient(ABC):
         if target.tzinfo is None:
             target = target.replace(tzinfo=UTC)
         delta = (target - datetime.now(UTC)).total_seconds()
-        return max(int(delta), 0)
+        return max(ceil(delta), 0)
 
     def _extract_error_body(self, response: httpx.Response) -> str:
         """Return a short, actionable error description from a response body.
