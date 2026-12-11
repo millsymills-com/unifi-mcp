@@ -881,7 +881,7 @@ class TestRateLimitRetry:
         assert client._parse_retry_after("") is None
         assert client._parse_retry_after("not-a-number") is None
         assert client._parse_retry_after("  5  ") == 5
-        assert client._parse_retry_after("-3") == 0  # clamped non-negative
+        assert client._parse_retry_after("-3") is None
 
     def test_parse_retry_after_http_date_future(self, client, monkeypatch):
         """The RFC-7231 HTTP-date form yields seconds-until that date."""

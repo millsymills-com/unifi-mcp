@@ -9,7 +9,7 @@ import urllib.parse
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from tenacity import (
@@ -35,6 +35,9 @@ from unifi_mcp.errors import (
     UniFiTimeoutError,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,13 +57,7 @@ def _log_retry_summary(state: RetryCallState) -> None:
 # generous values; capping keeps a single tool call bounded.
 _MAX_RETRY_AFTER_SECONDS = 30
 
-# Multiplier applied to ``timeout`` for the per-request total elapsed budget.
-# The tenacity transient-error budget and the 429 retry budget run in
-# independent loops, so a pathological controller can chain them and exceed
-# the documented ``_MAX_RETRY_AFTER_SECONDS`` cap. This wall-clock fence is
-# the final gate: once the cumulative sleep+request time for one ``_request``
-# call exceeds ``timeout * _TOTAL_ELAPSED_TIMEOUT_MULTIPLIER`` we refuse to
-# retry further and raise. See #151.
+# The retry deadline includes elapsed request time and sleeps across both loops.
 _TOTAL_ELAPSED_TIMEOUT_MULTIPLIER = 5
 
 # Floor below which a configured "secret" is too short to value-scrub safely:
@@ -188,10 +185,11 @@ class BaseUniFiClient(ABC):
         if header_value is None:
             return None
         stripped = header_value.strip()
-        try:
-            return max(int(stripped), 0)
-        except ValueError:
-            pass
+        if stripped.isascii() and stripped.isdecimal():
+            try:
+                return int(stripped)
+            except ValueError:
+                return None
         try:
             target = parsedate_to_datetime(stripped)
         except (TypeError, ValueError):
@@ -381,7 +379,8 @@ class BaseUniFiClient(ABC):
         if method_upper not in ("GET", "HEAD") or attempts >= self._max_retries:
             raise exc
         loop = asyncio.get_running_loop()
-        sleep_seconds = min(exc.retry_after or 1, _MAX_RETRY_AFTER_SECONDS)
+        delay = exc.retry_after if exc.retry_after is not None else 1
+        sleep_seconds = min(delay, _MAX_RETRY_AFTER_SECONDS)
         elapsed = loop.time() - start
         if elapsed + sleep_seconds > total_budget:
             logger.warning(
@@ -403,6 +402,19 @@ class BaseUniFiClient(ABC):
         )
         await asyncio.sleep(sleep_seconds)
 
+    def _transient_retry_stop(self, *, deadline: float | None) -> Callable[[RetryCallState], bool]:
+        """Build the transient stop condition for this request."""
+        if deadline is None:
+            return stop_after_attempt(self._max_retries)
+
+        def stop(state: RetryCallState) -> bool:
+            return (
+                state.attempt_number > self._max_retries
+                or asyncio.get_running_loop().time() + state.upcoming_sleep > deadline
+            )
+
+        return stop
+
     async def _request(self, method: str, path: str, *, prefix: str | None = None, **kwargs: Any) -> Any:
         """Execute an HTTP request with retry on transient errors.
 
@@ -413,21 +425,17 @@ class BaseUniFiClient(ABC):
 
         HTTP 429 is retried for idempotent methods (GET/HEAD), sleeping for
         the ``Retry-After`` duration (capped at ``_MAX_RETRY_AFTER_SECONDS``)
-        or 1 second if the header is absent. Bounded by ``self._max_retries``.
+        or 1 second if the header is absent or invalid.
 
-        The tenacity transient-error budget and the explicit 429-loop run
-        independently, so the 429 loop applies a wall-clock fence: it
-        refuses to sleep past ``timeout * _TOTAL_ELAPSED_TIMEOUT_MULTIPLIER``
-        in cumulative elapsed time since ``_request`` was entered. The
-        tenacity loop is bounded by ``max_retries`` x ``wait_exponential(max=10)``
-        on its own. Without the 429 fence a pathological controller that
-        alternates between transient failures and 429s can chain both
-        budgets and produce single-tool calls that block for minutes. See
-        #151.
+        For GET/HEAD, ``max_retries`` counts additional attempts separately
+        for the 429 loop and each transient retry sequence. Both loops
+        refuse a retry whose delay would exceed the shared elapsed budget
+        of ``timeout * _TOTAL_ELAPSED_TIMEOUT_MULTIPLIER``.
         """
         method_upper = method.upper()
+        idempotent = method_upper in ("GET", "HEAD")
         retry_on: tuple[type[BaseException], ...] = (httpx.ConnectError,)
-        if method_upper in ("GET", "HEAD"):
+        if idempotent:
             retry_on = (httpx.ConnectError, httpx.TimeoutException)
 
         loop = asyncio.get_running_loop()
@@ -435,7 +443,7 @@ class BaseUniFiClient(ABC):
         total_budget = self._effective_timeout(**kwargs) * _TOTAL_ELAPSED_TIMEOUT_MULTIPLIER
 
         @retry(
-            stop=stop_after_attempt(self._max_retries),
+            stop=self._transient_retry_stop(deadline=start + total_budget if idempotent else None),
             wait=wait_exponential(multiplier=1, min=1, max=10),
             retry=retry_if_exception_type(retry_on),
             before_sleep=_log_retry_summary,
@@ -542,11 +550,9 @@ class BaseUniFiClient(ABC):
         instead of silently consuming unbounded memory.
 
         Shares ``_request``'s retry semantics: ``ConnectError`` and
-        ``TimeoutException`` are retried by tenacity (bounded by
-        ``max_retries``); a 429 is honored via the same Retry-After loop as the
-        non-streaming path (idempotent GET only, bounded by ``max_retries`` and
-        the wall-clock budget); other status-code errors map to typed UniFi
-        exceptions.
+        ``TimeoutException`` use the same transient retry policy, and HTTP 429
+        uses the same Retry-After handling. Both use the shared elapsed budget
+        and keep separate retry counts.
         """
         url = self._url(path)
         loop = asyncio.get_running_loop()
@@ -555,7 +561,7 @@ class BaseUniFiClient(ABC):
         retry_on: tuple[type[BaseException], ...] = (httpx.ConnectError, httpx.TimeoutException)
 
         @retry(
-            stop=stop_after_attempt(self._max_retries),
+            stop=self._transient_retry_stop(deadline=start + total_budget),
             wait=wait_exponential(multiplier=1, min=1, max=10),
             retry=retry_if_exception_type(retry_on),
             reraise=True,

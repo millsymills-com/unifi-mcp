@@ -514,9 +514,7 @@ class TestVerifySslIntermediateChain:
                 api_key="test-key",
                 verify_ssl=verify_arg,
                 timeout=5,
-                # A TLS failure maps to ConnectError, which is retryable; max_retries=1
-                # collapses tenacity to one attempt so the test fails fast without backoff.
-                max_retries=1,
+                max_retries=0,
             )
             try:
                 with pytest.raises(UniFiConnectionError) as exc_info:

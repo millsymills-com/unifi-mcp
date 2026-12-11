@@ -18,7 +18,7 @@ async def test_phase_is_visible_and_raw_transport_text_is_not_reflected(kind):
     route = respx.get("https://192.0.2.1/proxy/network/api/s/default/stat/health").mock(
         side_effect=kind("SYNTHETIC-PRIVATE-TIMEOUT")
     )
-    client = NetworkClient("https://192.0.2.1", "synthetic-key", max_retries=1)
+    client = NetworkClient("https://192.0.2.1", "synthetic-key", max_retries=0)
     try:
         with pytest.raises(UniFiTimeoutError) as caught:
             await client.get_health()
@@ -41,7 +41,7 @@ async def test_retry_warning_does_not_reflect_transport_message(caplog):
 
     from unifi_mcp.clients.network import NetworkClient
 
-    client = NetworkClient("https://192.0.2.1", "synthetic-key", max_retries=2)
+    client = NetworkClient("https://192.0.2.1", "synthetic-key", max_retries=1)
     with respx.mock as router:
         route = router.get("https://192.0.2.1/proxy/network/api/s/default/stat/health").mock(
             side_effect=httpx.ReadTimeout("SYNTHETIC-PRIVATE-TIMEOUT")
