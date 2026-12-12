@@ -93,8 +93,14 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
 1. Pick the new version per [SemVer](https://semver.org/) (`MAJOR.MINOR.PATCH`).
 2. Set the same version in `pyproject.toml` (`version = "X.Y.Z"`) and
-   `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). Run `uv lock` and review
-   the editable package version in `uv.lock` alongside the source changes.
+   `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). Refresh the lock from the
+   release checkout and review the editable package version in `uv.lock`.
+
+   ```bash
+   set -euo pipefail
+   env -u UV_PROJECT -u UV_WORKING_DIR -u UV_PROJECT_ENVIRONMENT -u UV_NO_PROJECT uv lock
+   ```
+
 3. Promote the `## [Unreleased]` section in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty `## [Unreleased]` above it.
 4. Land steps 1–3 on `main` via PR.
 5. Verify the gates pass on the release commit on `main`. From a clean checkout of that
@@ -103,6 +109,7 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
    ```bash
    set -euo pipefail
+   unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT
    uv lock --check
    uv run --no-sync python -m pytest -q tests/unit/test_version.py
    mkdir -p dist
