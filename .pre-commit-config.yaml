@@ -20,7 +20,11 @@ repos:
         name: ruff check
         entry: >-
           bash -c 'set -euo pipefail;
-          unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT;
+          unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT;
+          if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
+          echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2; exit 1; fi;
+          if [[ ! -x .venv/bin/ruff ]]; then
+          echo "Missing .venv/bin/ruff. Provision the locked dev extra." >&2; exit 1; fi;
           uv lock --check --offline;
           exec uv run --offline --locked --extra dev ruff check --force-exclude "$@"' --
         language: system
@@ -31,7 +35,11 @@ repos:
         name: ruff format
         entry: >-
           bash -c 'set -euo pipefail;
-          unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT;
+          unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT;
+          if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
+          echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2; exit 1; fi;
+          if [[ ! -x .venv/bin/ruff ]]; then
+          echo "Missing .venv/bin/ruff. Provision the locked dev extra." >&2; exit 1; fi;
           uv lock --check --offline;
           exec uv run --offline --locked --extra dev ruff format --force-exclude "$@"' --
         language: system

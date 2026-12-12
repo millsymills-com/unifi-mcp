@@ -174,7 +174,11 @@ def _ruff_commands() -> dict[str, list[str]]:
         runner = "uv run --offline --locked --extra dev ruff"
         script = (
             "set -euo pipefail; "
-            "unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT; "
+            "unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT; "
+            "if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then "
+            'echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2; exit 1; fi; '
+            "if [[ ! -x .venv/bin/ruff ]]; then "
+            'echo "Missing .venv/bin/ruff. Provision the locked dev extra." >&2; exit 1; fi; '
             "uv lock --check --offline; "
             f'exec {runner} {operation} --force-exclude "$@"'
         )
