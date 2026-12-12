@@ -14,6 +14,8 @@ The complementary ``test_tool_inventory.py`` pins tool *counts*; this pins their
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +36,14 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_SCHEMA_HEADER = "| Tool | Mode | Parameters |"
+_SCHEMA_TABLES = {(api, ""): _SCHEMA_HEADER for api in ("Network API", "Protect API", "Site Manager API")}
+_ENDPOINT_TABLES = {
+    ("1. Site Manager API", ""): "| Method | Path | Tier | Disposition | Tool / reason |",
+    ("2. Protect Integration API", "Covered"): "| Method | Path | Disposition | Tool(s) |",
+    ("3. Network API", "3a. Legacy controller paths we call"): "| Method | Path (+ cmd) | Tool(s) |",
+    ("3. Network API", "3b. Official Network Integration API"): "| Method | Path | Disposition | Tool / note |",
+}
 
 
 async def _list_all_tools() -> Sequence[Tool]:
@@ -45,6 +55,56 @@ async def _list_all_tools() -> Sequence[Tool]:
         unifi_site_manager_api="sm",
     )
     return await create_server(cfg).list_tools()
+
+
+def _table_names(table: str, header: str) -> list[str]:
+    lines = table.splitlines()
+    assert lines[0] == header
+    width = header.count("|") - 1
+    assert len(lines) > 2, header
+    assert re.fullmatch(rf"\|(?:\s*:?-+:?\s*\|){{{width}}}", lines[1]), header
+    names = []
+    for row in lines[2:]:
+        cells = re.split(r"(?<!\\)\|", row.strip())
+        assert len(cells) == width + 2, row
+        assert cells[0] == cells[-1] == "", row
+        if header == _SCHEMA_HEADER:
+            tool = re.fullmatch(r"`(unifi_\w+)`", cells[1].strip())
+            assert tool, row
+            names.append(tool[1])
+        else:
+            # Endpoint cells can include multiple tools, calls with arguments, or just a gap explanation.
+            names.extend(re.findall(r"`(unifi_\w+)(?:\([^`]*\))?`", cells[-2]))
+    assert names, f"No tool names under {header}"
+    return names
+
+
+def _matrix_names(text: str, tables: dict[tuple[str, str], str]) -> list[str]:
+    remaining = tables.copy()
+    names = []
+    section = subsection = ""
+    for block in re.split(r"\n\s*\n", text):
+        if block.startswith("## "):
+            section, subsection = block[3:].partition(" (")[0], ""
+        elif block.startswith("### "):
+            subsection = block[4:].partition(" (")[0]
+        elif block.startswith("|") and "| Tool" in block.splitlines()[0]:
+            key = section, subsection
+            assert key in remaining, f"Unexpected or duplicate tool table in {key}"
+            names.extend(_table_names(block, remaining.pop(key)))
+    assert not remaining, f"Missing tool tables in {list(remaining)}"
+    return names
+
+
+def test_endpoint_and_schema_tools_match() -> None:
+    rows = _matrix_names((_REPO_ROOT / MATRIX_PATH).read_text(encoding="utf-8"), _SCHEMA_TABLES)
+    duplicates = sorted(name for name, count in Counter(rows).items() if count > 1)
+    assert not duplicates, f"Duplicate schema tools: {duplicates}"
+    coverage = (_REPO_ROOT / "docs/api-coverage-matrix.md").read_text(encoding="utf-8")
+    schema, endpoints = set(rows), set(_matrix_names(coverage, _ENDPOINT_TABLES))
+    assert schema == endpoints, (
+        f"Endpoint tools missing={sorted(schema - endpoints)}, extra={sorted(endpoints - schema)}"
+    )
 
 
 class TestMatrixMatchesLiveSchemas:
