@@ -171,14 +171,16 @@ def _ruff_commands() -> dict[str, list[str]]:
         assert not hook.keys() & {"types", "files", "exclude", "exclude_types", "stages"}
         assert hook.get("pass_filenames", True) is True
         assert not hook.get("always_run", False)
-        runner = "uv run --offline --locked --extra dev ruff"
+        runner = "uv run --offline --locked --extra dev .venv/bin/ruff"
         script = (
             "set -euo pipefail; "
             "unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT; "
+            "if [[ -L .venv || -L .venv/bin ]]; then "
+            'echo "Replace the symlink with a local .venv and bin directory." >&2; exit 1; fi; '
             "if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then "
             'echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2; exit 1; fi; '
-            "if [[ ! -x .venv/bin/ruff ]]; then "
-            'echo "Missing .venv/bin/ruff. Provision the locked dev extra." >&2; exit 1; fi; '
+            "if [[ ! -f .venv/bin/ruff || ! -x .venv/bin/ruff || -L .venv/bin/ruff ]]; then "
+            'echo "Missing .venv/bin/ruff executable. Provision the locked dev extra." >&2; exit 1; fi; '
             "uv lock --check --offline; "
             f'exec {runner} {operation} --force-exclude "$@"'
         )
