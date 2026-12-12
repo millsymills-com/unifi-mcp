@@ -7,36 +7,34 @@ Production-grade Python MCP server for UniFi Site Manager, Network, and Protect 
 ## Commands
 
 ```bash
-# Install (development)
-uv sync --extra dev
-
-# Lockfile in sync with pyproject.toml (merge-blocking in CI)
+# Verify the committed lock before installing development tools
 uv lock --check
+uv sync --locked --extra dev
 
 # Lint
-uv run ruff check src/ tests/
-uv run ruff format --check src/ tests/
+uv run --no-sync ruff check src/ tests/
+uv run --no-sync ruff format --check src/ tests/
 
 # Type check
-uv run ty check src/ tests/
+uv run --no-sync ty check src/ tests/
 
 # Test (unit + property — main CI test job)
-uv run pytest tests/unit/ tests/property/ -v
+uv run --no-sync pytest tests/unit/ tests/property/ -v
 
 # Offline transport + allowlist (separate CI job)
-uv run pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+uv run --no-sync pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
 
 # Test with coverage
-uv run pytest tests/unit/ tests/property/ --cov=unifi_mcp --cov-report=term-missing -m "not integration"
+uv run --no-sync pytest tests/unit/ tests/property/ --cov=unifi_mcp --cov-report=term-missing -m "not integration"
 
 # Integration tests (requires live UniFi hardware)
 uv run pytest tests/integration/ -v -m integration
 
 # Security scan
-uv run bandit -r src/unifi_mcp/ -c pyproject.toml
+uv run --no-sync bandit -r src/unifi_mcp/ -c pyproject.toml
 
 # Pre-commit hooks
-uv run pre-commit run --all-files
+uv run --no-sync pre-commit run --all-files
 
 # Build package
 uv build

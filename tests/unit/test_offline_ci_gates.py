@@ -17,6 +17,7 @@ def test_offline_job_selects_only_simulated_integration_files():
     assert command.split() == [
         "uv",
         "run",
+        "--no-sync",
         "pytest",
         "tests/integration/test_stdio_transport.py",
         "tests/integration/test_device_allowlist.py",
@@ -30,7 +31,8 @@ def test_offline_job_selects_only_simulated_integration_files():
 
 @pytest.mark.parametrize("surface", ["CLAUDE.md", "CONTRIBUTING.md"])
 def test_offline_command_is_documented(surface):
-    assert (
-        "uv run pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v"
-        in (_ROOT / surface).read_text()
+    command = (
+        "uv run --no-sync pytest tests/integration/test_stdio_transport.py "
+        "tests/integration/test_device_allowlist.py -v"
     )
+    assert command in (_ROOT / surface).read_text()

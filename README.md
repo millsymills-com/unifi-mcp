@@ -329,20 +329,20 @@ MCP server and the controller.
 
 ```bash
 # Install with dev dependencies
-uv sync --extra dev
+uv sync --locked --extra dev
 
 # Lint and format
-uv run ruff check src/ tests/
-uv run ruff format --check src/ tests/
+uv run --no-sync ruff check src/ tests/
+uv run --no-sync ruff format --check src/ tests/
 
 # Type check
-uv run ty check src/ tests/
+uv run --no-sync ty check src/ tests/
 
 # Test
-uv run pytest tests/unit/ tests/property/ -v
+uv run --no-sync pytest tests/unit/ tests/property/ -v
 
 # Pre-commit hooks
-uv run pre-commit install
+uv run --no-sync pre-commit install
 ```
 
 ## Known Issues

@@ -40,15 +40,17 @@ def _command(root: Path, gate: str) -> tuple[str, int]:
     job, name = _STEPS[gate]
     step = next(step for step in workflow["jobs"][job]["steps"] if step.get("name") == name)
     tokens = shlex.split(step["run"])
-    assert tokens[:2] == ["uv", "run"] or gate == "lock", step["run"]
     if gate != "lock":
-        tokens = tokens[2:]
+        assert tokens[:3] == ["uv", "run", "--no-sync"], step["run"]
+        tokens = tokens[3:]
     # Workflow renderer output is irrelevant to contributor command equivalence.
     tokens = [token for token in tokens if not token.startswith("--output-format=")]
     if gate == "pytest":
         # Compare the test scopes, excluding CI's coverage and verbosity options.
         end = next((i for i, token in enumerate(tokens) if token.startswith("-")), len(tokens))
         tokens = tokens[:end]
+        assert tokens[:1] == ["pytest"]
+        assert len(tokens) > 1, f"Missing pytest scope: {step['run']}"
     command = " ".join(tokens)
     first_line = " ".join(shlex.split(step["run"])[:4])
     line = next(i for i, text in enumerate(source.splitlines(), 1) if first_line in text)
@@ -86,9 +88,63 @@ def test_ci_scope_change_requires_doc_update(tmp_path: Path, surface: str, scope
     workflow = tmp_path / _WORKFLOW
     workflow.parent.mkdir(parents=True)
     source = (_REPO_ROOT / _WORKFLOW).read_text(encoding="utf-8")
-    workflow.write_text(source.replace("uv run ty check src/ tests/", f"uv run ty check {scope}"))
+    changed = source.replace("ty check src/ tests/", f"ty check {scope}")
+    assert changed != source
+    workflow.write_text(changed)
     doc = tmp_path / surface
     doc.parent.mkdir(parents=True, exist_ok=True)
     doc.write_text((_REPO_ROOT / surface).read_text(encoding="utf-8"))
     with pytest.raises(AssertionError, match=surface.replace(".", r"\.")):
         _assert_surface(tmp_path, surface, "ty")
+
+
+def test_pytest_requires_explicit_scope(tmp_path: Path) -> None:
+    workflow = tmp_path / _WORKFLOW
+    workflow.parent.mkdir(parents=True)
+    source = (_REPO_ROOT / _WORKFLOW).read_text(encoding="utf-8")
+    changed = source.replace("pytest tests/unit/ tests/property/", "pytest")
+    assert changed != source
+    workflow.write_text(changed)
+    with pytest.raises(AssertionError, match="Missing pytest scope"):
+        _command(tmp_path, "pytest")
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"),
+    [
+        ("ci", "lint"),
+        ("ci", "typecheck"),
+        ("ci", "test"),
+        ("ci", "offline-transport"),
+        ("ci", "audit"),
+        ("security", "bandit"),
+        ("security", "pip-audit"),
+    ],
+)
+def test_jobs_check_committed_lock_before_running_tools(workflow: str, job: str) -> None:
+    path = _REPO_ROOT / ".github/workflows" / f"{workflow}.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    commands = [step for step in steps if "run" in step]
+    assert commands.pop(0)["run"] in ("uv python install 3.13", "uv python install ${{ matrix.python-version }}")
+    if job == "lint":
+        check = commands.pop(0)
+        assert check["name"] == "Verify lockfile in sync"
+        assert check["run"] == "uv lock --check"
+        assert "if" not in check
+        assert "continue-on-error" not in check
+
+    install = commands.pop(0)
+    assert install["run"] == "uv sync --locked --extra dev"
+    assert "if" not in install
+    assert "continue-on-error" not in install
+    assert commands
+    for step in commands:
+        assert shlex.split(step["run"])[:3] == ["uv", "run", "--no-sync"]
+        assert "\n" not in step["run"].strip()
+        if job == "bandit" and step["name"] == "Display results":
+            assert install["id"] == "install"
+            assert step["if"] == "always() && steps.install.outcome == 'success'"
+        else:
+            assert "if" not in step
+    if job == "bandit":
+        assert [step["name"] for step in commands] == ["Run Bandit", "Display results"]

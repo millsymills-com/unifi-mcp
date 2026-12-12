@@ -7,8 +7,8 @@ Thanks for your interest in improving `unifi-mcp`. This document covers the deve
 ```bash
 git clone https://github.com/millsymills-com/unifi-mcp.git
 cd unifi-mcp
-uv sync --extra dev
-uv run pre-commit install
+uv sync --locked --extra dev
+uv run --no-sync pre-commit install
 ```
 
 Copy `.env.example` to `.env` and fill in the API keys for whichever UniFi surfaces you want to test against. An unset key disables that surface; the server still starts, it just doesn't register those tools.
@@ -26,21 +26,22 @@ All checks must pass locally before you push:
 
 ```bash
 uv lock --check
-uv run ruff check src/ tests/
-uv run ruff format --check src/ tests/
-uv run ty check src/ tests/
-uv run pytest tests/unit/ tests/property/ -v
-uv run pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+uv sync --locked --extra dev
+uv run --no-sync ruff check src/ tests/
+uv run --no-sync ruff format --check src/ tests/
+uv run --no-sync ty check src/ tests/
+uv run --no-sync pytest tests/unit/ tests/property/ -v
+uv run --no-sync pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
 ```
 
-`uv lock --check` is the one most easily missed: a dependency bump that edits
-`pyproject.toml` without regenerating `uv.lock` passes every other gate here and
-fails CI.
+Check the committed lock before installing dependencies. Each CI and security job
+that installs development tools uses locked sync and runs tools only after setup
+succeeds. If you change dependencies, run `uv lock` and review both files together.
 
 For security-sensitive changes also run:
 
 ```bash
-uv run bandit -r src/unifi_mcp/ -c pyproject.toml
+uv run --no-sync bandit -r src/unifi_mcp/ -c pyproject.toml
 ```
 
 ## Coding Standards
