@@ -6,8 +6,12 @@ runner options are deliberately excluded; historical plans are not current docs.
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
+import shutil
+import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -15,8 +19,8 @@ import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = ".github/workflows/ci.yml"
-# Explicit omissions: README and PR template do not advertise the lock check;
-# pre-commit advertises only ty. Plans are historical and are excluded entirely.
+# The README and PR template omit the lock check. Ruff hooks receive staged files,
+# so their different scope is checked separately.
 _SURFACES = {
     "CLAUDE.md": ("lock", "lint", "format", "ty", "pytest"),
     "CONTRIBUTING.md": ("lock", "lint", "format", "ty", "pytest"),
@@ -148,3 +152,72 @@ def test_jobs_check_committed_lock_before_running_tools(workflow: str, job: str)
             assert "if" not in step
     if job == "bandit":
         assert [step["name"] for step in commands] == ["Run Bandit", "Display results"]
+
+
+def _ruff_commands() -> dict[str, list[str]]:
+    config = yaml.safe_load((_REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    assert not config.keys() & {"files", "exclude"}
+    hooks = [(repo, hook) for repo in config["repos"] for hook in repo["hooks"] if hook["id"].startswith("ruff")]
+    assert [hook["id"] for _, hook in hooks] == ["ruff-check", "ruff-format"]
+    runners = {}
+    for repo, hook in hooks:
+        assert repo["repo"] == "local"
+        assert "rev" not in repo
+        operation = hook["id"].removeprefix("ruff-")
+        assert hook["language"] == "system"
+        assert hook["types_or"] == ["python", "pyi", "jupyter"]
+        assert hook["require_serial"] is True
+        assert hook.get("args", []) == (["--fix"] if operation == "check" else [])
+        assert not hook.keys() & {"types", "files", "exclude", "exclude_types", "stages"}
+        assert hook.get("pass_filenames", True) is True
+        assert not hook.get("always_run", False)
+        command = shlex.split(hook["entry"])
+        assert command == ["uv", "run", "--offline", "--locked", "--extra", "dev", "ruff", operation, "--force-exclude"]
+        runners[hook["id"]] = command[:-2]
+
+    workflow = yaml.safe_load((_REPO_ROOT / _WORKFLOW).read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["lint"]["steps"]
+    for gate, operation in (("lint", ["check", "--output-format=github"]), ("format", ["format", "--check"])):
+        _, name = _STEPS[gate]
+        (command,) = (shlex.split(step["run"]) for step in steps if step.get("name") == name)
+        assert command == ["uv", "run", "--no-sync", "ruff", *operation, "src/", "tests/"]
+        runners[name] = command[:4]
+    return runners
+
+
+def test_ruff_commands_use_locked_dev_version(tmp_path: Path) -> None:
+    runners = _ruff_commands()
+    packages = tomllib.loads((_REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    (project,) = (p for p in packages if p["source"] == {"editable": "."})
+    assert {"name": "ruff"} in project.get("optional-dependencies", {}).get("dev", [])
+    (version,) = (p["version"] for p in packages if p["name"] == "ruff")
+    uv = shutil.which("uv")
+    assert uv, "Install uv to check the project Ruff commands"
+    # An empty PATH prevents a global Ruff from satisfying a missing local executable.
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": str(tmp_path),
+        "UV_OFFLINE": "1",
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_NO_SYNC": "1",
+    }
+
+    def probe(arguments: list[str]) -> str:
+        result = subprocess.run(  # noqa: S603 - fixed uv arguments or exact matches checked above, no shell
+            [uv, *arguments],
+            check=True,
+            cwd=_REPO_ROOT,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            timeout=30,
+        )
+        return result.stdout.strip()
+
+    # Check the lock and installed dependencies independently before probing without repairs.
+    probe(["sync", "--check", "--locked", "--extra", "dev", "--no-install-project", "--inexact"])
+    for label, command in runners.items():
+        observed = probe([*command[1:], "--version"])
+        report = f"{label} ({shlex.join(command)}): expected ruff {version}, observed {observed}"
+        assert observed == f"ruff {version}", report
+        logging.getLogger(__name__).info("%s matched", report)
