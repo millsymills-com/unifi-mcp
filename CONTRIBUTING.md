@@ -92,13 +92,54 @@ The package is installed from source (`uv sync`, or `uvx --from git+…`), not p
 There is no automated release pipeline. Maintainers cut a release manually:
 
 1. Pick the new version per [SemVer](https://semver.org/) (`MAJOR.MINOR.PATCH`).
-2. Bump the version in both `pyproject.toml` (`version = "X.Y.Z"`) and `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). The two must match.
+2. Set the same version in `pyproject.toml` (`version = "X.Y.Z"`) and
+   `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). Run `uv lock` and review
+   the editable package version in `uv.lock` alongside the source changes.
 3. Promote the `## [Unreleased]` section in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty `## [Unreleased]` above it.
 4. Land steps 1–3 on `main` via PR.
-5. Verify the gates pass on `main`, then build the wheel:
+5. Verify the gates pass on the release commit on `main`. From a clean checkout of that
+   commit, build in a new directory and inspect the wheel itself. Stop before tagging
+   if any command fails or the reported version differs from the intended tag.
+
    ```bash
-   uv build   # produces dist/unifi_mcp-X.Y.Z-py3-none-any.whl
+   set -euo pipefail
+   uv lock --check
+   uv run --no-sync python -m pytest -q tests/unit/test_version.py
+   mkdir -p dist
+   output=$(mktemp -d dist/release.XXXXXXXX)
+   uv build --wheel --out-dir "$output"
+   uv run --no-sync python - "$output" <<'PY'
+   import re
+   import sys
+   import tomllib
+   from email import policy
+   from email.parser import BytesParser
+   from pathlib import Path
+   from zipfile import ZipFile
+
+   project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+   version = project["version"]
+   if project["name"] != "unifi-mcp" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+       raise SystemExit("Expected unifi-mcp with an X.Y.Z release version")
+   wheels = list(Path(sys.argv[1]).glob("*.whl"))
+   if len(wheels) != 1 or wheels[0].is_symlink() or not wheels[0].is_file():
+       raise SystemExit(f"Expected one newly built wheel, found {wheels}")
+   with ZipFile(wheels[0]) as wheel:
+       paths = [p for p in wheel.namelist() if p.endswith(".dist-info/METADATA")]
+       if paths != [f"unifi_mcp-{version}.dist-info/METADATA"]:
+           raise SystemExit(f"Unexpected distribution metadata paths: {paths}")
+       metadata = BytesParser(policy=policy.default).parsebytes(wheel.read(paths[0]))
+   names = metadata.get_all("Name", [])
+   versions = metadata.get_all("Version", [])
+   normalized = [re.sub(r"[-_.]+", "-", name).lower() for name in names]
+   if metadata.defects or normalized != [project["name"]]:
+       raise SystemExit(f"Invalid metadata or distribution name: {names}")
+   if versions != [version]:
+       raise SystemExit(f"Expected one Version matching {version}, found {versions}")
+   print(f"Verified {wheels[0]} for {names[0]} {version}")
+   PY
    ```
+
 6. Tag the release commit and push the tag:
    ```bash
    git tag -a vX.Y.Z -m "vX.Y.Z"
