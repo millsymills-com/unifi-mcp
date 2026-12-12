@@ -9,7 +9,8 @@ if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; 
   echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2
   return 1
 fi
-if ! uv_root=$(uv workspace dir --offline --no-python-downloads) || [[ ! $uv_root -ef . ]]; then
+if ! uv_root=$(uv workspace dir --offline --no-python-downloads) ||
+  [[ $uv_root != /* || ! $uv_root -ef . ]]; then
   echo "Run from the project root outside a parent uv workspace." >&2
   return 1
 fi

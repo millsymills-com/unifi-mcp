@@ -234,8 +234,11 @@ def test_ruff_commands_use_locked_dev_version(tmp_path: Path) -> None:
         logging.getLogger(__name__).info("%s matched", report)
 
 
-@pytest.mark.parametrize("enrolled", [False, True])
-def test_uv_checkout_requires_its_own_workspace(tmp_path: Path, enrolled: bool) -> None:
+@pytest.mark.parametrize(
+    ("enrolled", "relative"),
+    [(False, None), (True, None), (False, "."), (False, "../child")],
+)
+def test_uv_checkout_requires_its_own_workspace(tmp_path: Path, enrolled: bool, relative: str | None) -> None:
     root = tmp_path / "child"
     root.mkdir()
     (root / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "1.0"\n')
@@ -245,6 +248,11 @@ def test_uv_checkout_requires_its_own_workspace(tmp_path: Path, enrolled: bool) 
     uv = shutil.which("uv")
     assert bash
     assert uv
+    if relative is not None:
+        stub = tmp_path / "uv"
+        stub.write_text(f"#!/bin/bash\nset -euo pipefail\necho {shlex.quote(relative)}\n")
+        stub.chmod(0o700)
+        uv = str(stub)
     guard = _REPO_ROOT / "scripts/_uv_checkout.sh"
     result = subprocess.run(  # noqa: S603 - only the repository guard runs, fixture metadata is not executable
         [bash, "-c", 'set -euo pipefail; source "$1"', "--", str(guard)],
@@ -255,7 +263,7 @@ def test_uv_checkout_requires_its_own_workspace(tmp_path: Path, enrolled: bool) 
         check=False,
         timeout=15,
     )
-    if enrolled:
+    if enrolled or relative is not None:
         assert result.returncode == 1
         assert "outside a parent uv workspace" in result.stderr
     else:
