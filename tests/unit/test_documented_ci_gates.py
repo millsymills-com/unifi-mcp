@@ -174,11 +174,7 @@ def _ruff_commands() -> dict[str, list[str]]:
         runner = "uv run --offline --locked --extra dev .venv/bin/ruff"
         script = (
             "set -euo pipefail; "
-            "unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT; "
-            "if [[ -L .venv || -L .venv/bin ]]; then "
-            'echo "Replace the symlink with a local .venv and bin directory." >&2; exit 1; fi; '
-            "if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then "
-            'echo "Unset UV_PROJECT_ENVIRONMENT or point it at the local .venv." >&2; exit 1; fi; '
+            "source ./scripts/_uv_checkout.sh; "
             "if [[ ! -f .venv/bin/ruff || ! -x .venv/bin/ruff || -L .venv/bin/ruff ]]; then "
             'echo "Missing .venv/bin/ruff executable. Provision the locked dev extra." >&2; exit 1; fi; '
             "uv lock --check --offline; "
@@ -226,6 +222,9 @@ def test_ruff_commands_use_locked_dev_version(tmp_path: Path) -> None:
         )
         return result.stdout.strip()
 
+    workspace = Path(probe(["workspace", "dir", "--offline", "--no-python-downloads"]))
+    assert workspace.is_absolute()
+    assert workspace.samefile(_REPO_ROOT), f"Expected the checkout's own uv workspace, found {workspace}"
     # Check the lock and installed dependencies independently before probing without repairs.
     probe(["sync", "--check", "--locked", "--extra", "dev", "--no-install-project", "--inexact"])
     for label, command in runners.items():
@@ -233,3 +232,34 @@ def test_ruff_commands_use_locked_dev_version(tmp_path: Path) -> None:
         report = f"{label} ({shlex.join(command)}): expected ruff {version}, observed {observed}"
         assert observed == f"ruff {version}", report
         logging.getLogger(__name__).info("%s matched", report)
+
+
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_uv_checkout_requires_its_own_workspace(tmp_path: Path, enrolled: bool) -> None:
+    root = tmp_path / "child"
+    root.mkdir()
+    (root / "pyproject.toml").write_text('[project]\nname = "fixture"\nversion = "1.0"\n')
+    if enrolled:
+        (tmp_path / "pyproject.toml").write_text('[tool.uv.workspace]\nmembers = ["child"]\n')
+    bash = shutil.which("bash")
+    uv = shutil.which("uv")
+    assert bash
+    assert uv
+    guard = _REPO_ROOT / "scripts/_uv_checkout.sh"
+    result = subprocess.run(  # noqa: S603 - only the repository guard runs, fixture metadata is not executable
+        [bash, "-c", 'set -euo pipefail; source "$1"', "--", str(guard)],
+        cwd=root,
+        env={"HOME": str(tmp_path), "PATH": str(Path(uv).parent)},
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    if enrolled:
+        assert result.returncode == 1
+        assert "outside a parent uv workspace" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+    for directory in (root, tmp_path):
+        assert not (directory / "uv.lock").exists()
+        assert not (directory / ".venv").exists()

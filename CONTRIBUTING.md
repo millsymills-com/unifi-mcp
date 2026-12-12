@@ -98,15 +98,7 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
    ```bash
    set -euo pipefail
-   unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT
-   if [[ -L .venv || -L .venv/bin ]]; then
-     echo "Replace the symlink with a local .venv and bin directory." >&2
-     exit 1
-   fi
-   if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
-     echo "Unset UV_PROJECT_ENVIRONMENT or point it at this checkout's .venv." >&2
-     exit 1
-   fi
+   source ./scripts/_uv_checkout.sh
    uv lock
    ```
 
@@ -118,15 +110,7 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
    ```bash
    set -euo pipefail
-   unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT
-   if [[ -L .venv || -L .venv/bin ]]; then
-     echo "Replace the symlink with a local .venv and bin directory." >&2
-     exit 1
-   fi
-   if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
-     echo "Unset UV_PROJECT_ENVIRONMENT or point it at this checkout's .venv." >&2
-     exit 1
-   fi
+   source ./scripts/_uv_checkout.sh
    uv lock --check
    uv run --no-sync python -m pytest -q tests/unit/test_version.py
    mkdir -p dist
