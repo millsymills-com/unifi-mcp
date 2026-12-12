@@ -171,9 +171,15 @@ def _ruff_commands() -> dict[str, list[str]]:
         assert not hook.keys() & {"types", "files", "exclude", "exclude_types", "stages"}
         assert hook.get("pass_filenames", True) is True
         assert not hook.get("always_run", False)
-        command = shlex.split(hook["entry"])
-        assert command == ["uv", "run", "--offline", "--locked", "--extra", "dev", "ruff", operation, "--force-exclude"]
-        runners[hook["id"]] = command[:-2]
+        runner = "uv run --offline --locked --extra dev ruff"
+        script = (
+            "set -euo pipefail; "
+            "unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT; "
+            "uv lock --check --offline; "
+            f'exec {runner} {operation} --force-exclude "$@"'
+        )
+        assert shlex.split(hook["entry"]) == ["bash", "-c", script, "--"]
+        runners[hook["id"]] = shlex.split(runner)
 
     workflow = yaml.safe_load((_REPO_ROOT / _WORKFLOW).read_text(encoding="utf-8"))
     steps = workflow["jobs"]["lint"]["steps"]
