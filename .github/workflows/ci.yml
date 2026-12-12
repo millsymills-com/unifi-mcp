@@ -124,9 +124,7 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Run simulated transport and allowlist tests
-        run: >
-          uv run --no-sync pytest tests/integration/test_stdio_transport.py
-          tests/integration/test_device_allowlist.py -v
+        run: uv run --no-sync python -m tests.offline_transport
 
   audit:
     name: Dependency Audit

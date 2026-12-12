@@ -22,7 +22,7 @@ uv run --no-sync ty check src/ tests/
 uv run --no-sync pytest tests/unit/ tests/property/ -v
 
 # Offline transport + allowlist (separate CI job)
-uv run --no-sync pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+uv run --no-sync python -m tests.offline_transport
 
 # Test with coverage
 uv run --no-sync pytest tests/unit/ tests/property/ --cov=unifi_mcp --cov-report=term-missing -m "not integration"

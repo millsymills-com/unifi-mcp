@@ -31,12 +31,16 @@ uv run --no-sync ruff check src/ tests/
 uv run --no-sync ruff format --check src/ tests/
 uv run --no-sync ty check src/ tests/
 uv run --no-sync pytest tests/unit/ tests/property/ -v
-uv run --no-sync pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+uv run --no-sync python -m tests.offline_transport
 ```
 
 Check the committed lock before installing dependencies. Each CI and security job
 that installs development tools uses locked sync and runs tools only after setup
 succeeds. If you change dependencies, run `uv lock` and review both files together.
+
+The offline runner selects only `test_stdio_transport.py` and `test_device_allowlist.py`.
+It requires this checkout's console script, all six simulated cases and every collected
+allowlist case. Run it without arguments and with `PYTEST_ADDOPTS` unset.
 
 For security-sensitive changes also run:
 
@@ -72,7 +76,7 @@ Follow these conventions when changing Python code:
   test-owned `127.0.0.1` port through `allow_loopback_tcp`; no other address or
   port is permitted. This guard does not apply to integration tests or authorize
   live hardware operations.
-- Integration tests live under `tests/integration/` and require live UniFi hardware. Mark them with `@pytest.mark.integration`.
+- Live integration tests under `tests/integration/` require UniFi hardware. Mark them with `@pytest.mark.integration`.
 - When adding a tool, add at least one happy-path test and one error-path test. Cover mode gating for any write tool.
 
 ## Commits and PRs
