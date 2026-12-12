@@ -98,7 +98,12 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
    ```bash
    set -euo pipefail
-   env -u UV_PROJECT -u UV_WORKING_DIR -u UV_PROJECT_ENVIRONMENT -u UV_NO_PROJECT uv lock
+   unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT
+   if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
+     echo "Unset UV_PROJECT_ENVIRONMENT or point it at this checkout's .venv." >&2
+     exit 1
+   fi
+   uv lock
    ```
 
 3. Promote the `## [Unreleased]` section in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty `## [Unreleased]` above it.
@@ -109,7 +114,11 @@ There is no automated release pipeline. Maintainers cut a release manually:
 
    ```bash
    set -euo pipefail
-   unset UV_PROJECT UV_WORKING_DIR UV_PROJECT_ENVIRONMENT UV_NO_PROJECT
+   unset UV_PROJECT UV_WORKING_DIR UV_NO_PROJECT
+   if [[ -n ${UV_PROJECT_ENVIRONMENT+x} && ! $UV_PROJECT_ENVIRONMENT -ef .venv ]]; then
+     echo "Unset UV_PROJECT_ENVIRONMENT or point it at this checkout's .venv." >&2
+     exit 1
+   fi
    uv lock --check
    uv run --no-sync python -m pytest -q tests/unit/test_version.py
    mkdir -p dist
