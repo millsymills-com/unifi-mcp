@@ -92,8 +92,10 @@ def git(*args: str) -> bytes:
 
 
 def target_kind(path: str) -> str | None:
-    """Classify root/nested local settings and shared settings templates."""
+    """Classify root/nested settings and tracked ``.claude`` parents."""
     parts = path.split("/")
+    if parts[-1:] == [".claude"]:
+        return "parent"
     if len(parts) >= 2 and parts[-2:] == [".claude", "settings.local.json"]:
         return "local"
     if path == "settings.json" or parts[-2:] == [".claude", "settings.json"]:
@@ -265,8 +267,13 @@ def inspect_entries(entries: set[tuple[str, str, str]]) -> set[tuple[str, str]]:
     findings = set()
     cache: dict[str, set[str]] = {}
     for path, mode, oid in sorted(entries):
-        if target_kind(path) == "local":
+        kind = target_kind(path)
+        if kind == "local":
             findings.add((path, "local settings must not be tracked (including in new history)"))
+            continue
+        if kind == "parent":
+            if mode not in {"100644", "100755"}:
+                findings.add((path, "tracked .claude path must not redirect settings lookup"))
             continue
         if mode not in {"100644", "100755"}:
             findings.add((path, "shared settings must be a regular, resolved file"))
