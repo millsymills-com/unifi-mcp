@@ -116,7 +116,7 @@ if config.protect_enabled:
 
 - **CI**: Runs on push to main and PRs. Five jobs feed the `CI Pass` gate: lint (`uv lock --check` + ruff), typecheck (ty), test (pytest over `tests/unit/` and `tests/property/`), offline-transport (simulated stdio and allowlist tests, selected by explicit file paths), and dependency audit (pip-audit), all on Python 3.13
 - **Security** (`security.yml`): Bandit runs on pushes to main, PRs, and the Monday cron; dependency review is PR-only; this workflow's own pip-audit is cron/manual only. The pip-audit that blocks PRs is CI's `audit` job, not this one
-- **Dependabot**: Weekly updates for Python deps and GitHub Actions
+- **Renovate** (`renovate.json`): Monday batches for Python deps and GitHub Actions, each release at least 7 days old. The weekly uv.lock refresh is not age-checked, so it waits for approval on the dependency dashboard
 - **Release**: No automated release pipeline yet — `uv build` produces a wheel locally; PyPI publishing is not wired up
 
 ## Agent skills
