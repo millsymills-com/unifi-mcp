@@ -26,6 +26,11 @@
       "addLabels": ["ci"]
     },
     {
+      "description": "The dev container image comes from mcr.microsoft.com, which gives Renovate no release dates, so the 7-day age check would hold every update forever. Dependabot never managed it either.",
+      "matchManagers": ["devcontainer"],
+      "enabled": false
+    },
+    {
       "description": "A major is a read, not a batch item.",
       "matchUpdateTypes": ["major"],
       "groupName": null,
