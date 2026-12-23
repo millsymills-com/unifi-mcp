@@ -94,5 +94,9 @@ jobs:
           # typing-extensions 4.16.0 declares License-Expression: PSF-2.0 in its
           # wheel METADATA. Dependency Graph misclassifies the historical Python
           # license text as including GPL; exempt this package, not GPL licenses.
-          allow-dependencies-licenses: pkg:pypi/hypothesis, pkg:pypi/certifi, pkg:pypi/typing-extensions
+          # docutils (runtime, via fastmcp -> cyclopts -> rich-rst) is public domain
+          # and BSD. Its only GPL-3.0 file is an Emacs mode, tools/editors/emacs/rst.el,
+          # which the wheel does not ship; Dependency Graph counts it anyway. Exempt
+          # this package, not GPL licenses.
+          allow-dependencies-licenses: pkg:pypi/hypothesis, pkg:pypi/certifi, pkg:pypi/typing-extensions, pkg:pypi/docutils
           comment-summary-in-pr: on-failure
