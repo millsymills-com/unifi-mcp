@@ -9,12 +9,14 @@ lint annotations may differ. Changes should be rolled out with the same tests.
 
 - Tracked `.claude/settings.local.json` files are rejected at every nesting depth,
   even when empty or symlinks. The repository ignore rule helps prevent ordinary
-  additions; the guard also catches force-added files.
+  additions; the guard also catches force-added files. Tracked `.claude` parent
+  symlinks and gitlinks are rejected without following their destinations.
 - Shared `.claude/settings.json` files and the root `settings.json` template are
   checked for known credential formats, private keys, credential-valued JSON keys,
   URLs containing passwords, and common command-line passwords/auth headers.
 - Unreadable or oversized settings, malformed/duplicate-key JSON, unresolved
-  index entries and shared-settings symlinks fail closed. Symlinks are not followed.
+  index entries, shared-settings symlinks and `.claude` parent redirects fail closed.
+  Symlinks are not followed.
 - Diagnostics contain paths and reason categories, never settings values. The
   guard does not connect to services or test credentials.
 

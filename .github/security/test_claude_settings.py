@@ -141,11 +141,21 @@ class DetectorTests(unittest.TestCase):
     def test_target_paths(self) -> None:
         """Verify target paths."""
         for prefix in ["", "nested/", "two/levels/"]:
+            self.assertEqual(guard.target_kind(prefix + ".claude"), "parent")
             self.assertEqual(guard.target_kind(prefix + ".claude/settings.local.json"), "local")
             self.assertEqual(guard.target_kind(prefix + ".claude/settings.json"), "shared")
         self.assertEqual(guard.target_kind("settings.json"), "shared")
         self.assertIsNone(guard.target_kind(".vscode/settings.json"))
         self.assertIsNone(guard.target_kind(".claude/skills/example.md"))
+
+    def test_parent_entry_modes(self) -> None:
+        """Reject redirecting parent entries while allowing harmless regular files."""
+        for mode in ["120000", "160000", "unmerged"]:
+            with self.subTest(mode=mode):
+                self.assertTrue(guard.inspect_entries({(".claude", mode, "ignored")}))
+        for mode in ["100644", "100755"]:
+            with self.subTest(mode=mode):
+                self.assertFalse(guard.inspect_entries({(".claude", mode, "ignored")}))
 
 
 class GitIntegrationTests(unittest.TestCase):
@@ -257,6 +267,23 @@ class GitIntegrationTests(unittest.TestCase):
         path.symlink_to("../../outside.json")
         self.git("add", ".claude/settings.json")
         self.assertEqual(self.run_guard().returncode, 1)
+
+    def test_parent_claude_symlink_blocks_staged_destination(self) -> None:
+        """Verify a staged parent symlink cannot hide tracked local settings."""
+        self.write("config/settings.local.json", json.dumps({"env": {"API_KEY": FAKE}}))
+        (self.root / ".claude").symlink_to("config", target_is_directory=True)
+        self.git("add", ".claude", "config/settings.local.json")
+        self.assertEqual(self.run_guard("--staged").returncode, 1)
+
+    def test_removed_parent_claude_symlink_still_fails_history(self) -> None:
+        """Verify historical parent symlinks cannot hide tracked shared settings."""
+        self.write("config/settings.json", json.dumps({"env": {"API_KEY": FAKE}}))
+        (self.root / ".claude").symlink_to("config", target_is_directory=True)
+        self.git("add", ".claude", "config/settings.json")
+        self.commit()
+        self.git("rm", ".claude", "config/settings.json")
+        head = self.commit()
+        self.assertEqual(self.run_guard("--head", head, "--base", self.base).returncode, 1)
 
     def test_add_then_delete_local_file_still_fails_history(self) -> None:
         """Verify add then delete local file still fails history."""
