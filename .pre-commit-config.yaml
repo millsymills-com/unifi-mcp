@@ -14,15 +14,33 @@ repos:
       - id: no-commit-to-branch
         args: ["--branch", "main"]
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 7c55798a78262d14b2074abf623d8a992ebb70d4  # v0.16.2
-    hooks:
-      - id: ruff-check
-        args: ["--fix"]
-      - id: ruff-format
-
   - repo: local
     hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: >-
+          bash -c 'set -euo pipefail;
+          source ./scripts/_uv_checkout.sh;
+          if [[ ! -f .venv/bin/ruff || ! -x .venv/bin/ruff || -L .venv/bin/ruff ]]; then
+          echo "Missing .venv/bin/ruff executable. Provision the locked dev extra." >&2; exit 1; fi;
+          uv lock --check --offline;
+          exec uv run --offline --locked --extra dev .venv/bin/ruff check --force-exclude "$@"' --
+        language: system
+        types_or: [python, pyi, jupyter]
+        require_serial: true
+        args: ["--fix"]
+      - id: ruff-format
+        name: ruff format
+        entry: >-
+          bash -c 'set -euo pipefail;
+          source ./scripts/_uv_checkout.sh;
+          if [[ ! -f .venv/bin/ruff || ! -x .venv/bin/ruff || -L .venv/bin/ruff ]]; then
+          echo "Missing .venv/bin/ruff executable. Provision the locked dev extra." >&2; exit 1; fi;
+          uv lock --check --offline;
+          exec uv run --offline --locked --extra dev .venv/bin/ruff format --force-exclude "$@"' --
+        language: system
+        types_or: [python, pyi, jupyter]
+        require_serial: true
       - id: ty
         name: ty (type check)
         entry: uv run --locked --extra dev ty check src/ tests/

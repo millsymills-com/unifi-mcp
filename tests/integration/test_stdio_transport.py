@@ -51,14 +51,19 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import http.server
 import json
 import os
 import shutil
 import ssl
+import sysconfig
 import tempfile
 import threading
+from base64 import urlsafe_b64encode
+from importlib.metadata import distribution
 from ipaddress import IPv4Address
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -72,7 +77,6 @@ from fastmcp.client.transports import StdioTransport
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     import mcp.types
 
@@ -127,6 +131,26 @@ def _server_env() -> dict[str, str]:
     return env
 
 
+def _stdio_command() -> str:
+    """Use only this environment's recorded console script from this checkout."""
+    script = Path(sysconfig.get_path("scripts")) / "unifi-mcp"
+    if shutil.which("unifi-mcp") != str(script) or script.is_symlink():
+        pytest.skip("Missing or shadowed unifi-mcp console script. Run uv sync --locked --extra dev")
+
+    package = distribution("unifi-mcp")
+    source = json.loads(package.read_text("direct_url.json") or "{}")
+    if source.get("url") != Path(__file__).resolve().parents[2].as_uri():
+        pytest.skip("unifi-mcp was not installed from this checkout")
+
+    digest = urlsafe_b64encode(hashlib.sha256(script.read_bytes()).digest()).decode().rstrip("=")
+    for record in package.files or ():
+        if record.name != script.name or record.locate().resolve() != script.resolve():
+            continue
+        if record.hash and record.hash.mode == "sha256" and record.hash.value == digest:
+            return str(script)
+    pytest.skip("unifi-mcp console script does not match the installed distribution")
+
+
 async def test_stdio_handshake_no_apis_configured() -> None:
     """Spawn ``unifi-mcp`` over stdio, complete the handshake, list tools.
 
@@ -136,9 +160,7 @@ async def test_stdio_handshake_no_apis_configured() -> None:
     ``tools/list`` returns an empty list, and tearing down the client shuts
     the subprocess down cleanly.
     """
-    command = shutil.which("unifi-mcp")
-    if command is None:
-        pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+    command = _stdio_command()
 
     with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-test-") as cwd:
         transport = StdioTransport(
@@ -340,9 +362,7 @@ class TestStdioModeFlip:
         self,
         network_mock_server: _NetworkMockHTTPSServer,
     ) -> None:
-        command = shutil.which("unifi-mcp")
-        if command is None:
-            pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+        command = _stdio_command()
 
         with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-readonly-") as cwd:
             transport = StdioTransport(
@@ -372,9 +392,7 @@ class TestStdioModeFlip:
         self,
         network_mock_server: _NetworkMockHTTPSServer,
     ) -> None:
-        command = shutil.which("unifi-mcp")
-        if command is None:
-            pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+        command = _stdio_command()
 
         with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-readwrite-") as cwd:
             transport = StdioTransport(
@@ -501,9 +519,7 @@ class TestStdioToolCallCancellation:
         then issue a fresh ``tools/list`` on the same session and assert it
         still answers — i.e. one cancelled call doesn't wedge the transport.
         """
-        command = shutil.which("unifi-mcp")
-        if command is None:
-            pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+        command = _stdio_command()
 
         with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-cancel-") as cwd:
             transport = StdioTransport(
@@ -713,9 +729,7 @@ class TestStdioConcurrentToolCalls:
         crossing between in-flight calls (which would duplicate one marker and
         drop another).
         """
-        command = shutil.which("unifi-mcp")
-        if command is None:
-            pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+        command = _stdio_command()
 
         with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-concurrent-") as cwd:
             transport = StdioTransport(
@@ -843,9 +857,7 @@ class TestStdioToolListStability:
         """Three ``tools/list`` snapshots on one session must be identical, even
         with a tool call between the second and third — and the server must never
         emit a ``tools/list_changed`` notification during the stable session."""
-        command = shutil.which("unifi-mcp")
-        if command is None:
-            pytest.skip("unifi-mcp console script not on PATH; run `uv sync` first")
+        command = _stdio_command()
 
         recorder = _ToolListChangeRecorder()
         with tempfile.TemporaryDirectory(prefix="unifi-mcp-stdio-toollist-") as cwd:

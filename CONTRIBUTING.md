@@ -7,8 +7,8 @@ Thanks for your interest in improving `unifi-mcp`. This document covers the deve
 ```bash
 git clone https://github.com/millsymills-com/unifi-mcp.git
 cd unifi-mcp
-uv sync --extra dev
-uv run pre-commit install
+uv sync --locked --extra dev
+uv run --no-sync pre-commit install
 ```
 
 Copy `.env.example` to `.env` and fill in the API keys for whichever UniFi surfaces you want to test against. An unset key disables that surface; the server still starts, it just doesn't register those tools.
@@ -26,21 +26,26 @@ All checks must pass locally before you push:
 
 ```bash
 uv lock --check
-uv run ruff check src/ tests/
-uv run ruff format --check src/ tests/
-uv run ty check src/ tests/
-uv run pytest tests/unit/ tests/property/ -v
-uv run pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+uv sync --locked --extra dev
+uv run --no-sync ruff check src/ tests/
+uv run --no-sync ruff format --check src/ tests/
+uv run --no-sync ty check src/ tests/
+uv run --no-sync pytest tests/unit/ tests/property/ -v
+uv run --no-sync python -m tests.offline_transport
 ```
 
-`uv lock --check` is the one most easily missed: a dependency bump that edits
-`pyproject.toml` without regenerating `uv.lock` passes every other gate here and
-fails CI.
+Check the committed lock before installing dependencies. Each CI and security job
+that installs development tools uses locked sync and runs tools only after setup
+succeeds. If you change dependencies, run `uv lock` and review both files together.
+
+The offline runner selects only `test_stdio_transport.py` and `test_device_allowlist.py`.
+It requires this checkout's console script, all six simulated cases and every collected
+allowlist case. Run it without arguments and with `PYTEST_ADDOPTS` unset.
 
 For security-sensitive changes also run:
 
 ```bash
-uv run bandit -r src/unifi_mcp/ -c pyproject.toml
+uv run --no-sync bandit -r src/unifi_mcp/ -c pyproject.toml
 ```
 
 ## Coding Standards
@@ -71,7 +76,7 @@ Follow these conventions when changing Python code:
   test-owned `127.0.0.1` port through `allow_loopback_tcp`; no other address or
   port is permitted. This guard does not apply to integration tests or authorize
   live hardware operations.
-- Integration tests live under `tests/integration/` and require live UniFi hardware. Mark them with `@pytest.mark.integration`.
+- Live integration tests under `tests/integration/` require UniFi hardware. Mark them with `@pytest.mark.integration`.
 - When adding a tool, add at least one happy-path test and one error-path test. Cover mode gating for any write tool.
 
 ## Commits and PRs
@@ -87,13 +92,62 @@ The package is installed from source (`uv sync`, or `uvx --from git+…`), not p
 There is no automated release pipeline. Maintainers cut a release manually:
 
 1. Pick the new version per [SemVer](https://semver.org/) (`MAJOR.MINOR.PATCH`).
-2. Bump the version in both `pyproject.toml` (`version = "X.Y.Z"`) and `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). The two must match.
+2. Set the same version in `pyproject.toml` (`version = "X.Y.Z"`) and
+   `src/unifi_mcp/__init__.py` (`__version__ = "X.Y.Z"`). Refresh the lock from the
+   release checkout and review the editable package version in `uv.lock`.
+
+   ```bash
+   set -euo pipefail
+   source ./scripts/_uv_checkout.sh
+   uv lock
+   ```
+
 3. Promote the `## [Unreleased]` section in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty `## [Unreleased]` above it.
 4. Land steps 1–3 on `main` via PR.
-5. Verify the gates pass on `main`, then build the wheel:
+5. Verify the gates pass on the release commit on `main`. From a clean checkout of that
+   commit, build in a new directory and inspect the wheel itself. Stop before tagging
+   if any command fails or the reported version differs from the intended tag.
+
    ```bash
-   uv build   # produces dist/unifi_mcp-X.Y.Z-py3-none-any.whl
+   set -euo pipefail
+   source ./scripts/_uv_checkout.sh
+   uv lock --check
+   uv run --no-sync python -m pytest -q tests/unit/test_version.py
+   mkdir -p dist
+   output=$(mktemp -d dist/release.XXXXXXXX)
+   uv build --wheel --out-dir "$output"
+   uv run --no-sync python - "$output" <<'PY'
+   import re
+   import sys
+   import tomllib
+   from email import policy
+   from email.parser import BytesParser
+   from pathlib import Path
+   from zipfile import ZipFile
+
+   project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+   version = project["version"]
+   if project["name"] != "unifi-mcp" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+       raise SystemExit("Expected unifi-mcp with an X.Y.Z release version")
+   wheels = list(Path(sys.argv[1]).glob("*.whl"))
+   if len(wheels) != 1 or wheels[0].is_symlink() or not wheels[0].is_file():
+       raise SystemExit(f"Expected one newly built wheel, found {wheels}")
+   with ZipFile(wheels[0]) as wheel:
+       paths = [p for p in wheel.namelist() if p.endswith(".dist-info/METADATA")]
+       if paths != [f"unifi_mcp-{version}.dist-info/METADATA"]:
+           raise SystemExit(f"Unexpected distribution metadata paths: {paths}")
+       metadata = BytesParser(policy=policy.default).parsebytes(wheel.read(paths[0]))
+   names = metadata.get_all("Name", [])
+   versions = metadata.get_all("Version", [])
+   normalized = [re.sub(r"[-_.]+", "-", name).lower() for name in names]
+   if metadata.defects or normalized != [project["name"]]:
+       raise SystemExit(f"Invalid metadata or distribution name: {names}")
+   if versions != [version]:
+       raise SystemExit(f"Expected one Version matching {version}, found {versions}")
+   print(f"Verified {wheels[0]} for {names[0]} {version}")
+   PY
    ```
+
 6. Tag the release commit and push the tag:
    ```bash
    git tag -a vX.Y.Z -m "vX.Y.Z"
