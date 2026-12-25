@@ -121,6 +121,8 @@ if config.protect_enabled:
 
 ## Agent skills
 
+- Interactive PR review @AGENTS.md
+
 ### Issue tracker
 
 GitHub issues at `millsymills-com/unifi-mcp` via `gh` CLI. See `docs/agents/issue-tracker.md`.
