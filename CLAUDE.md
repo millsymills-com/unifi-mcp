@@ -1,4 +1,6 @@
-# CLAUDE.md — Project Intelligence for unifi-mcp
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview
 
@@ -25,6 +27,10 @@ uv run pytest tests/unit/ tests/property/ -v
 
 # Offline transport + allowlist (separate CI job)
 uv run pytest tests/integration/test_stdio_transport.py tests/integration/test_device_allowlist.py -v
+
+# Single file / single test (pytest addopts include -x and --strict-markers; asyncio_mode=auto)
+uv run pytest tests/unit/tools/test_confirm_gate.py -v
+uv run pytest "tests/unit/test_server.py::TestCreateServer::test_explicit_config_controls_startup_and_runtime_policy" -v
 
 # Test with coverage
 uv run pytest tests/unit/ tests/property/ --cov=unifi_mcp --cov-report=term-missing -m "not integration"
@@ -84,27 +90,26 @@ tools; their `{"network_integration"}` tag also drives graceful degradation.
 - **Tests**: Use `respx` for HTTP mocking, `pytest-asyncio` for async tests
 - **No print statements**: Use `logging` module (enforced by ruff T20 rule)
 
-## Key Patterns
+## Architecture
 
-### Mode Gating
-```python
-# Tools tagged with {"write"} are disabled in readonly mode
-@mcp.tool(tags={"write"}, annotations={"readOnlyHint": False})
-async def unifi_network_create_wlan(...): ...
+Request path: `server.create_server` → `tools.register_all_tools` → per-API `register_*_tools(mcp)` → tool function → `get_server_context(ctx).clients[<api>]` → `clients/*.py` (`BaseUniFiClient` subclass) → UniFi controller.
 
-# In server lifespan:
-if not config.writes_enabled:
-    mcp.disable(tags={"write"})
-```
-
-### Graceful Degradation
-```python
-# Only register tools for APIs with configured keys
-if config.network_enabled:
-    register_network_tools(mcp)
-if config.protect_enabled:
-    register_protect_tools(mcp)
-```
+- **Registration is two-phase.** `register_all_tools` (`src/unifi_mcp/tools/__init__.py`) registers tools at build time for APIs whose key is configured and that match `UNIFI_TOOLS` (`ToolProfile`: `all`/`network`/`network_integration`/`protect`/`site_manager`), then disables the `{"write"}` tag unless `UNIFI_MODE=readwrite`. At startup, `_configured_lifespan` (`src/unifi_mcp/server.py`) builds each client, calls `validate_connection()`, and disables the tag of any API that fails, so the served list reflects what is actually reachable (#87).
+- **`ServerContext`** (`server.py`) is the lifespan context: `config` plus an `APIClients` TypedDict keyed `network`, `network_integration`, `protect`, `site_manager`. A key is absent when its API is disabled or failed validation.
+- **Two Network surfaces, one namespace.** `clients/network.py` (legacy `/proxy/network/api/...`, tools in `tools/network/`, tag `network`) and `clients/network_integration.py` (official `/proxy/network/integration/v1/`, tools in `tools/network_integration/`, tag `network_integration`) both emit `unifi_network_*` tools. If legacy fails but NI is up, `_hide_unavailable_backend` hides legacy tools by name rather than by tag so the shared names stay usable.
+- **Every tool is wrapped in `@tool_handler()`** (`tools/_common.py`), stacked under `@mcp.tool(...)`. It routes all exceptions through `handle_client_error` (`tools/_error_adapter.py`) to `ToolError`, and with `write=True` enforces the runtime `writes_enabled` check:
+  ```python
+  @mcp.tool(tags={"write", "network_integration"}, annotations={"readOnlyHint": False, "destructiveHint": False})
+  @tool_handler(write=True)
+  async def unifi_network_create_acl_rule(ctx: Context, *, ...) -> dict[str, Any]: ...
+  ```
+- **Write-tool safety rules** (`tools/_common.py`, `CONTEXT.md`):
+  - `destructiveHint: True` if and only if the tool takes a `confirm` bool that must be `True`. `tests/unit/tools/test_confirm_gate.py` enforces this (ADR-0001, `docs/adr/0001-destructive-write-tool-conventions.md`).
+  - Structured writes expose explicit named kwargs mapped through `build_named_arg_body`. That mapping is the write allowlist.
+  - `reject_dangerous_keys` blocks auth, callback, and escalation fields.
+  - `redact_secrets` (`_redaction.py`) scrubs responses.
+- **Adding or removing a tool** requires updating the counts in `src/unifi_mcp/_inventory.py` and the README tool inventory. `tests/unit/test_tool_inventory.py` fails otherwise.
+- Config is a pydantic-settings `UniFiConfig` (`config.py`) read from `UNIFI_*` env vars (see `.env.example`). It also enforces TLS posture: `verify_ssl` or `*_CERT_FINGERPRINT` pinning for non-private hosts.
 
 ## Gotchas
 
@@ -116,7 +121,7 @@ if config.protect_enabled:
 
 - **CI**: Runs on push to main and PRs. Five jobs feed the `CI Pass` gate: lint (`uv lock --check` + ruff), typecheck (ty), test (pytest over `tests/unit/` and `tests/property/`), offline-transport (simulated stdio and allowlist tests, selected by explicit file paths), and dependency audit (pip-audit), all on Python 3.13
 - **Security** (`security.yml`): Bandit runs on pushes to main, PRs, and the Monday cron; dependency review is PR-only; this workflow's own pip-audit is cron/manual only. The pip-audit that blocks PRs is CI's `audit` job, not this one
-- **Renovate** (`renovate.json`): Monday batches for Python deps and GitHub Actions, each release at least 7 days old. The weekly uv.lock refresh is not age-checked, so it waits for approval on the dependency dashboard
+- **Dependabot**: Weekly updates for Python deps and GitHub Actions
 - **Release**: No automated release pipeline yet — `uv build` produces a wheel locally; PyPI publishing is not wired up
 
 ## Agent skills
